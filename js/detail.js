@@ -318,7 +318,7 @@
       badge: P.old ? { cls: t, text: AP.tierEmoji(t) + " " + AP.tierLabel(t) } : null,
       successText: `«${esc(app.name)}» добавлено в вашу библиотеку.<br>Теперь приложение можно открыть и скачать на любое устройство.`,
       doneLabel: "Открыть приложение",
-      onSuccess: () => { localStorage.setItem(PAID_KEY, "1"); renderActions(); },
+      onSuccess: () => { localStorage.setItem(PAID_KEY, "1"); if (window.AP && AP.notePurchase) AP.notePurchase(app.id); renderActions(); },
       onDone: () => renderActions()
     });
   }

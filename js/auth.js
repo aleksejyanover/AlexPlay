@@ -1,8 +1,14 @@
 /* ============ Alex Play — аккаунты, тарифы (VIP/Premium) и цены ============
-   Всё хранится локально в браузере (localStorage), сервера нет — демо-режим. */
+   Два режима:
+   - "api"   — рядом есть сервер (server/server.js): аккаунты, подписки и покупки
+               хранятся на сервере и переживают очистку браузера;
+   - "local" — статический хостинг (GitHub Pages): всё в localStorage, как раньше.
+   Режим определяется автоматически запросом GET /api/me. */
 window.AP = (function () {
   const USERS_KEY = "alexplay_users";
   const SESSION_KEY = "alexplay_session";
+  const TOKEN_KEY = "alexplay_token";
+  const PAID_PREFIX = "alexplay_paid_";
 
   const PLANS = {
     vip: {
@@ -35,65 +41,106 @@ window.AP = (function () {
     }
   };
 
-  /* ---------- хранилище ---------- */
+  /* ---------- режим и состояние ---------- */
+  let mode = "local";        /* "api" | "local" — до ответа сервера считаем локальным */
+  let me = null;             /* {name, admin, tier, until} в режиме api */
+  let token = null;
+  try { token = localStorage.getItem(TOKEN_KEY) || null; } catch (e) {}
+
+  const authHeaders = () => ({
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: "Bearer " + token } : {})
+  });
+
+  async function api(url, opts) {
+    opts = opts || {};
+    const r = await fetch(url, {
+      method: opts.method || "GET",
+      headers: authHeaders(),
+      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+    });
+    let j = {};
+    try { j = await r.json(); } catch (e) {}
+    if (!r.ok || j.ok === false) {
+      const err = new Error(j.err || "Ошибка сервера");
+      err.data = j;
+      throw err;
+    }
+    return j;
+  }
+
+  /* ---------- локальное хранилище (режим local / резерв) ---------- */
   function readUsers() {
     try { return JSON.parse(localStorage.getItem(USERS_KEY) || "{}"); } catch (e) { return {}; }
   }
   function writeUsers(u) { localStorage.setItem(USERS_KEY, JSON.stringify(u)); }
 
   function seed() {
-    const users = readUsers();
-    if (!users.ALEX) {
-      users.ALEX = { pass: "6767", admin: true, tier: "admin" };
-      writeUsers(users);
-    } else if (!users.ALEX.admin) {
-      users.ALEX = { pass: "6767", admin: true, tier: "admin" };
-      writeUsers(users);
-    }
+    try {
+      const users = readUsers();
+      if (!users.ALEX || !users.ALEX.admin) {
+        users.ALEX = { pass: "6767", admin: true, tier: "admin" };
+        writeUsers(users);
+      }
+    } catch (e) {}
   }
 
-  const user = () => {
-    const name = localStorage.getItem(SESSION_KEY);
-    if (!name) return null;
-    return readUsers()[name] ? name : null;
-  };
-
-  const findKey = name => {
+  function findKey(name) {
     const users = readUsers();
     const low = String(name || "").toLowerCase();
     return Object.keys(users).find(k => k.toLowerCase() === low) || null;
-  };
+  }
 
-  /* ---------- тариф ---------- */
+  /* ---------- аккаунт и тариф ---------- */
+  function user() {
+    if (mode === "api") return me ? me.name : null;
+    try {
+      const name = localStorage.getItem(SESSION_KEY);
+      if (!name) return null;
+      return readUsers()[name] ? name : null;
+    } catch (e) { return null; }
+  }
+
   function tier() {
-    const name = user();
-    if (!name) return "guest";
-    const users = readUsers();
-    const u = users[name];
-    if (u.admin) return "admin";
-    const t = u.tier || "free";
-    if ((t === "vip" || t === "premium") && u.until && u.until < Date.now()) {
-      u.tier = "free"; delete u.until; writeUsers(users); // подписка истекла
-      return "free";
+    if (mode === "api") {
+      if (!me) return "guest";
+      if (me.admin) return "admin";
+      const t = me.tier || "free";
+      if ((t === "vip" || t === "premium") && me.until && me.until < Date.now()) return "free";
+      return t === "vip" || t === "premium" ? t : "free";
     }
-    if (t === "vip" || t === "premium") return t;
-    return "free";
+    try {
+      const name = localStorage.getItem(SESSION_KEY);
+      if (!name) return "guest";
+      const users = readUsers();
+      const u = users[name];
+      if (!u) return "guest";
+      if (u.admin) return "admin";
+      const t = u.tier || "free";
+      if ((t === "vip" || t === "premium") && u.until && u.until < Date.now()) {
+        u.tier = "free"; delete u.until; writeUsers(users);
+        return "free";
+      }
+      return t === "vip" || t === "premium" ? t : "free";
+    } catch (e) { return "guest"; }
   }
 
   const isMember = () => { const t = tier(); return t === "vip" || t === "premium" || t === "admin"; };
   const hasPerk = p => {
     const t = tier();
-    if (t === "admin") return true;
-    if (t === "premium") return true;
+    if (t === "admin" || t === "premium") return true;
     if (t === "vip") return p === "games-first" || p === "disc-games" || p === "early";
     return false;
   };
 
   function untilDate() {
-    const name = user();
-    if (!name) return null;
-    const u = readUsers()[name];
-    return u.until || null;
+    if (mode === "api") return me && me.until ? me.until : null;
+    try {
+      const name = localStorage.getItem(SESSION_KEY);
+      if (!name) return null;
+      const u = readUsers()[name];
+      return (u && u.until) || null;
+    } catch (e) { return null; }
   }
 
   /* ---------- цены с учётом тарифа ---------- */
@@ -115,7 +162,18 @@ window.AP = (function () {
   }
 
   /* ---------- действия ---------- */
-  function login(name, pass) {
+  async function login(name, pass) {
+    if (mode === "api") {
+      try {
+        const j = await api("/api/login", { method: "POST", body: { login: name, password: pass } });
+        applySession(j);
+        await syncLibrary();
+        fire();
+        return { ok: true, name: j.user.name };
+      } catch (e) {
+        return { ok: false, err: e.message };
+      }
+    }
     const key = findKey(name);
     if (!key) return { ok: false, err: "Аккаунт не найден" };
     const u = readUsers()[key];
@@ -125,11 +183,23 @@ window.AP = (function () {
     return { ok: true, name: key };
   }
 
-  function register(name, pass) {
+  async function register(name, pass) {
     const nm = String(name || "").trim();
     if (!/^[A-Za-zА-Яа-яЁё0-9_-]{3,20}$/.test(nm))
       return { ok: false, err: "Логин: 3–20 символов (буквы, цифры, _ и -)" };
     if (String(pass).length < 4) return { ok: false, err: "Пароль: минимум 4 символа" };
+
+    if (mode === "api") {
+      try {
+        const j = await api("/api/register", { method: "POST", body: { login: nm, password: String(pass) } });
+        applySession(j);
+        await syncLibrary();
+        fire();
+        return { ok: true, name: j.user.name };
+      } catch (e) {
+        return { ok: false, err: e.message };
+      }
+    }
     if (findKey(nm)) return { ok: false, err: "Такой логин уже занят" };
     const users = readUsers();
     users[nm] = { pass: String(pass), tier: "free" };
@@ -139,42 +209,150 @@ window.AP = (function () {
     return { ok: true, name: nm };
   }
 
-  function logout() {
-    localStorage.removeItem(SESSION_KEY);
+  async function logout() {
+    if (mode === "api") {
+      try { await api("/api/logout", { method: "POST" }); } catch (e) {}
+      token = null;
+      try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
+      me = null;
+      fire();
+      return;
+    }
+    try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
     fire();
   }
 
-  function setTier(plan) {
-    const name = user();
-    if (!name) return false;
-    const users = readUsers();
-    const u = users[name];
-    if (u.admin) return true;
-    u.tier = plan;
-    u.until = Date.now() + 30 * 24 * 60 * 60 * 1000; /* 30 дней */
-    writeUsers(users);
-    fire();
-    return true;
+  async function setTier(plan) {
+    if (mode === "api") {
+      if (!me) return false;
+      if (me.admin) return true;
+      try {
+        const j = await api("/api/subscribe", { method: "POST", body: { plan } });
+        me = j.user;
+        fire();
+        return true;
+      } catch (e) { return false; }
+    }
+    try {
+      const name = localStorage.getItem(SESSION_KEY);
+      if (!name) return false;
+      const users = readUsers();
+      const u = users[name];
+      if (!u) return false;
+      if (u.admin) return true;
+      u.tier = plan;
+      u.until = Date.now() + 30 * 24 * 60 * 60 * 1000;
+      writeUsers(users);
+      fire();
+      return true;
+    } catch (e) { return false; }
   }
 
-  const fire = () => window.dispatchEvent(new CustomEvent("ap:auth"));
+  /* покупка приложения: в api-режиме синхронизируем на сервер */
+  function notePurchase(id) {
+    if (mode === "api" && me) {
+      api("/api/library", { method: "POST", body: { ids: [id] } }).catch(() => {});
+    }
+  }
+
+  async function syncLibrary() {
+    if (mode !== "api" || !me) return;
+    try {
+      const j = await api("/api/library");
+      const ids = j.ids || [];
+      ids.forEach(id => { try { localStorage.setItem(PAID_PREFIX + id, "1"); } catch (e) {} });
+      /* локальные покупки, ещё не отправленные на сервер */
+      const local = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(PAID_PREFIX)) local.push(k.slice(PAID_PREFIX.length));
+      }
+      const missing = local.filter(id => !ids.includes(id));
+      if (missing.length) await api("/api/library", { method: "POST", body: { ids: missing } });
+    } catch (e) {}
+  }
 
   /* ---------- значок автора отзыва ---------- */
-  function badgeByName(name) {
-    if (!name) return null;
-    const key = findKey(name);
-    if (!key) return null;
-    const users = readUsers();
-    const u = users[key];
-    if (u.admin) return { cls: "admin", text: "🛡 ALEX" };
-    const t = (u.tier === "vip" || u.tier === "premium") &&
-      (!u.until || u.until >= Date.now()) ? u.tier : null;
-    if (t === "premium") return { cls: "premium", text: "👑 Premium" };
-    if (t === "vip") return { cls: "vip", text: "⭐ VIP" };
+  function badgeFor(t, admin, until) {
+    if (admin || t === "admin") return { cls: "admin", text: "🛡 ALEX" };
+    if ((t === "vip" || t === "premium") && (!until || until >= Date.now())) {
+      return t === "premium" ? { cls: "premium", text: "👑 Premium" } : { cls: "vip", text: "⭐ VIP" };
+    }
     return null;
   }
 
-  /* ================= UI: кнопка аккаунта, модалки ================= */
+  function badgeByName(name) {
+    if (!name) return null;
+    if (mode === "api") {
+      if (me && String(name).trim().toLowerCase() === me.name.toLowerCase())
+        return badgeFor(me.tier, me.admin, me.until);
+      return null;
+    }
+    const key = findKey(name);
+    if (!key) return null;
+    const u = readUsers()[key];
+    return badgeFor(u.tier, u.admin, u.until);
+  }
+
+  /* ================= обнаружение сервера ================= */
+  function applySession(j) {
+    token = j.token;
+    me = j.user;
+    try { localStorage.setItem(TOKEN_KEY, token); } catch (e) {}
+  }
+
+  /* перенос локального аккаунта на сервер (если вдруг он появился) */
+  async function tryMigrate() {
+    let name = null;
+    try { name = localStorage.getItem(SESSION_KEY); } catch (e) {}
+    if (!name) return;
+    const users = readUsers();
+    const u = users[name];
+    if (!u || !u.pass) return;
+    try {
+      const j = await api("/api/login", { method: "POST", body: { login: name, password: u.pass } });
+      applySession(j);
+      return;
+    } catch (e) {}
+    try {
+      const profile = {};
+      if (u.tier === "vip" || u.tier === "premium") {
+        profile.tier = u.tier;
+        if (u.until) profile.until = u.until;
+      }
+      const j = await api("/api/register", {
+        method: "POST",
+        body: { login: name, password: u.pass, profile }
+      });
+      applySession(j);
+    } catch (e) {}
+  }
+
+  async function detect() {
+    try {
+      const r = await fetch("/api/me", { headers: authHeaders() });
+      const ct = r.headers.get("content-type") || "";
+      if (r.ok && ct.includes("application/json")) {
+        const j = await r.json();
+        if (j && j.ok !== undefined) {
+          mode = "api";
+          if (j.user) {
+            me = j.user;
+          } else {
+            try { localStorage.removeItem(TOKEN_KEY); } catch (e) {}
+            token = null;
+            await tryMigrate();          /* возможно, был локальный вход — переносим */
+          }
+          if (me) await syncLibrary();
+          fire();
+          return;
+        }
+      }
+    } catch (e) {}
+    mode = "local";                      /* сервера нет — работаем по-старому */
+  }
+
+  /* ================= UI ================= */
   const $ = s => document.querySelector(s);
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -185,7 +363,6 @@ window.AP = (function () {
     return t === "admin" ? "🛡" : t === "premium" ? "👑" : t === "vip" ? "⭐" : "👤";
   }
 
-  /* кнопка в шапке */
   function renderHeaderBtn() {
     const hdr = $(".hdr-in");
     if (!hdr) return;
@@ -209,7 +386,6 @@ window.AP = (function () {
     btn.onclick = () => (name ? openProfile() : openAuth());
   }
 
-  /* пункт «Профиль» в мобильной навигации */
   function renderMobileNav() {
     const mn = $(".mobile-nav");
     if (!mn || document.getElementById("m-acct")) return;
@@ -224,14 +400,15 @@ window.AP = (function () {
     mn.appendChild(a);
   }
 
-  /* ---------- модалка входа/регистрации ---------- */
   function ensureOverlay(id) {
     let m = document.getElementById(id);
     if (!m) {
       m = document.createElement("div");
       m.className = "modal-overlay";
       m.id = id;
-      m.addEventListener("mousedown", e => { if (e.target === m) m.classList.remove("open"), m.innerHTML = ""; });
+      m.addEventListener("mousedown", e => {
+        if (e.target === m) { m.classList.remove("open"); m.innerHTML = ""; }
+      });
       document.body.appendChild(m);
       document.addEventListener("keydown", e => {
         if (e.key === "Escape" && m.classList.contains("open")) { m.classList.remove("open"); m.innerHTML = ""; }
@@ -240,11 +417,12 @@ window.AP = (function () {
     return m;
   }
 
+  /* ---------- модалка входа/регистрации ---------- */
   let authMode = "login";
   let authAfter = null;
 
-  function openAuth(mode, after) {
-    authMode = mode || "login";
+  function openAuth(mode2, after) {
+    authMode = mode2 || "login";
     authAfter = after || null;
     const m = ensureOverlay("auth-modal");
     m.innerHTML = authHTML();
@@ -281,7 +459,9 @@ window.AP = (function () {
           </div>
           <button class="pay-btn" type="submit" id="auth-submit">${reg ? "Создать аккаунт" : "Войти"}</button>
         </form>
-        <div class="pay-note">Демо-режим Alex Play: аккаунты хранятся только в вашем браузере и никуда не отправляются.</div>
+        <div class="pay-note">${mode === "api"
+          ? "Аккаунт сохраняется на сервере Alex Play — вход будет работать на любом устройстве."
+          : "Демо-режим: аккаунты хранятся только в вашем браузере и никуда не отправляются."}</div>
       </div>`;
   }
 
@@ -296,16 +476,24 @@ window.AP = (function () {
     const pass = m.querySelector("#au-pass");
     const errL = m.querySelector("#au-login-err");
     const errP = m.querySelector("#au-pass-err");
-    const clr = () => { loginInput.classList.remove("err"); pass.classList.remove("err"); errL.classList.remove("show"); errP.classList.remove("show"); };
+    const submit = m.querySelector("#auth-submit");
+    const clr = () => {
+      loginInput.classList.remove("err"); pass.classList.remove("err");
+      errL.classList.remove("show"); errP.classList.remove("show");
+    };
     loginInput.addEventListener("input", clr);
     pass.addEventListener("input", clr);
 
-    form.addEventListener("submit", e => {
+    form.addEventListener("submit", async e => {
       e.preventDefault();
       clr();
-      const res = authMode === "reg" ? register(loginInput.value, pass.value) : login(loginInput.value, pass.value);
+      submit.disabled = true;
+      const res = authMode === "reg"
+        ? await register(loginInput.value, pass.value)
+        : await login(loginInput.value, pass.value);
+      submit.disabled = false;
       if (!res.ok) {
-        const target = /парол/i.test(res.err) ? pass : loginInput;
+        const target = /парол/i.test(res.err || "") ? pass : loginInput;
         target.classList.add("err");
         const box = target === pass ? errP : errL;
         box.textContent = res.err;
@@ -342,14 +530,13 @@ window.AP = (function () {
         <div class="modal-hd">
           <span class="tile tile-64" style="background:linear-gradient(135deg,${t === "premium" || t === "admin" ? "#FF9F0A,#FF375F" : t === "vip" ? "#7C5CFF,#00D2FF" : "#8A94AD,#4A5568"})">${tierEmoji(t)}</span>
           <div>
-            <div class="name">${esc(name)} <span class="acct-chip t-${t}">${tierEmoji(t)} ${tierLabel(t)}</span></div>
+            <div class="name">${esc(name)} <span class="acct-chip t-${t}">${tierLabel(t)}</span></div>
             <div class="price">${status}</div>
           </div>
           <button class="modal-close" id="pf-close" aria-label="Закрыть">✕</button>
         </div>
-        ${perks.length ? `<div class="pay-title">Ваши привилегии</div>
-        <ul class="pf-perks">${perks.map(p => `<li><span class="ok-ico">✓</span>${esc(p[1])}</li>`).join("")}</ul>` : `
-        <div class="pay-title">Что даёт подписка</div>
+        <div class="pay-title" style="margin-top:2px">${mode === "api" ? "Аккаунт на сервере Alex Play" : "Данные в этом браузере"}</div>
+        ${perks.length ? `<ul class="pf-perks">${perks.map(p => `<li><span class="ok-ico">✓</span>${esc(p[1])}</li>`).join("")}</ul>` : `
         <ul class="pf-perks muted">
           <li><span class="ok-ico">→</span>Скидка 40% на игры и игры первыми — VIP</li>
           <li><span class="ok-ico">→</span>Плюс скидка 20% на приложения, значок и приоритет — Premium</li>
@@ -358,27 +545,35 @@ window.AP = (function () {
           <a class="btn btn-primary" href="plans.html">⭐ Тарифы</a>
           <button class="btn btn-ghost" id="pf-logout">Выйти</button>
         </div>
-        <div class="pay-note">Демо-режим: аккаунт и подписка хранятся только в этом браузере.</div>
+        <div class="pay-note">${mode === "api"
+          ? "Пароль и подписка хранятся на сервере — очистка браузера их не удалит."
+          : "Демо-режим: аккаунт и подписка хранятся только в этом браузере."}</div>
       </div>`;
     m.classList.add("open");
     m.querySelector("#pf-close").addEventListener("click", () => { m.classList.remove("open"); m.innerHTML = ""; });
-    m.querySelector("#pf-logout").addEventListener("click", () => {
+    m.querySelector("#pf-logout").addEventListener("click", async () => {
       m.classList.remove("open"); m.innerHTML = "";
-      logout();
+      await logout();
       renderHeaderBtn();
     });
   }
 
-  /* ---------- блок приоритетной поддержки на странице поддержки ---------- */
+  /* ---------- блок приоритетной поддержки ---------- */
   function renderSupport() {
     const box = document.getElementById("support-priority");
     if (!box) return;
     const t = tier();
     if (t === "premium" || t === "admin") {
       box.hidden = false;
-      box.innerHTML = `<b>👑 ${t === "admin" ? "Главный аккаунт ALEX" : "Premium-поддержка"}</b> — ваши обращения обрабатываются в приоритетном порядке (в демо-режиме статус отображается локально).`;
+      box.innerHTML = `<b>👑 ${t === "admin" ? "Главный аккаунт ALEX" : "Premium-поддержка"}</b> — ваши обращения обрабатываются в приоритетном порядке.`;
+    } else {
+      box.hidden = true;
     }
   }
+
+  const fire = () => {
+    try { window.dispatchEvent(new CustomEvent("ap:auth")); } catch (e) {}
+  };
 
   /* ---------- инициализация ---------- */
   function init() {
@@ -387,6 +582,7 @@ window.AP = (function () {
     renderMobileNav();
     renderSupport();
     window.addEventListener("ap:auth", () => { renderHeaderBtn(); renderSupport(); });
+    detect();               /* async: после ответа сервера перевернём режим и перерисуем */
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
@@ -394,7 +590,8 @@ window.AP = (function () {
 
   return {
     PLANS, user, tier, isMember, hasPerk, untilDate, priceFor,
-    login, register, logout, setTier, badgeByName,
-    openAuth, openProfile, tierLabel, tierEmoji, fire
+    login, register, logout, setTier, notePurchase, badgeByName,
+    openAuth, openProfile, tierLabel, tierEmoji, fire,
+    get mode() { return mode; }
   };
 })();
