@@ -473,6 +473,40 @@ footer { margin-top: 70px; border-top: 1px solid rgba(255, 255, 255, .07); backg
 .promo-strip.member.premium { background: rgba(255, 159, 10, .12); border-color: rgba(255, 159, 10, .45); }
 .promo-strip.member.admin { background: rgba(255, 59, 48, .1); border-color: rgba(255, 59, 48, .4); }
 
+/* ---------- Новый год: снег, гирлянда, баннер ---------- */
+#ny-snow { position: fixed; inset: 0; z-index: 90; pointer-events: none; }
+
+/* снежный нанос по верхней кромке шапки */
+.hdr::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 7px; pointer-events: none;
+  background: radial-gradient(7px 7px at 9px 0, rgba(255, 255, 255, .5), rgba(255, 255, 255, 0) 72%) repeat-x;
+  background-size: 24px 7px;
+  opacity: .75;
+}
+
+/* гирлянда из разноцветных огоньков под шапкой */
+.hdr::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -5px; height: 10px; pointer-events: none;
+  background-image:
+    radial-gradient(circle at 4px 5px, #FF5F6D 0 3px, rgba(255, 95, 109, 0) 3.6px),
+    radial-gradient(circle at 12px 5px, #FFD166 0 3px, rgba(255, 209, 102, 0) 3.6px),
+    radial-gradient(circle at 20px 5px, #06D6A0 0 3px, rgba(6, 214, 160, 0) 3.6px);
+  background-size: 24px 10px;
+  background-repeat: repeat-x;
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, .3));
+  animation: ny-garland 3.2s ease-in-out infinite;
+}
+@keyframes ny-garland { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
+
+/* новогодний баннер с обратным отсчётом */
+.promo-strip.ny {
+  background: linear-gradient(90deg, rgba(6, 214, 160, .16), rgba(255, 95, 109, .14), rgba(255, 209, 102, .12));
+  border-color: rgba(255, 209, 102, .45);
+}
+.promo-strip.ny:hover { border-color: #FFD166; }
+.promo-strip.ny .ps-go { color: #FFD166; }
+.ny-count { color: #FFD166; font-variant-numeric: tabular-nums; }
+
 /* ---------- Страница тарифов ---------- */
 .plan-status {
   padding: 13px 16px; border-radius: 14px; margin: 14px 0 20px;

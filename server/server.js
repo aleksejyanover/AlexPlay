@@ -304,7 +304,7 @@ function serveFile(res, full, head) {
   res.writeHead(200, {
     "Content-Type": type,
     "Content-Length": st.size,
-    "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=300",
+    "Cache-Control": "no-cache",
   });
   if (head) return res.end();
   fs.createReadStream(full).pipe(res);

@@ -62,7 +62,7 @@
     return `
       <section class="hero">
         <div>
-          <span class="hero-badge">★ Приложение недели</span>
+          <span class="hero-badge">${nyActive() ? "🎄 Новогодняя подборка" : "★ Приложение недели"}</span>
           <h1>${esc(a.name)}</h1>
           <p>${esc(a.desc)}</p>
           <div class="hero-meta">
@@ -98,6 +98,48 @@
         </div>
         <div class="grid">${list.map(card).join("")}</div>
       </section>`;
+  }
+
+  /* ---------- Новый год ---------- */
+  const NY_TO = [0, 8];               /* активно с 1 декабря по 8 января */
+  function nyActive() {
+    const d = new Date(), m = d.getMonth(), day = d.getDate();
+    if (m === 11) return true;
+    return m === 0 && day <= NY_TO[1];
+  }
+  function nyLeft() {
+    const now = new Date();
+    const y = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear();
+    const target = new Date(y, 0, 1);
+    let ms = target - now;
+    if (ms < 0) ms = 0;
+    const d = Math.floor(ms / 864e5);
+    const h = Math.floor(ms / 36e5) % 24;
+    const min = Math.floor(ms / 6e4) % 60;
+    const s = Math.floor(ms / 1e3) % 60;
+    if (d > 0) return `${d} дн. ${h} ч`;
+    if (h > 0) return `${h} ч ${min} мин`;
+    return `${min} мин ${s} сек`;
+  }
+  /* тикающий отсчёт — один общий интервал, обновляет элемент, если он на странице */
+  setInterval(() => {
+    const el = document.getElementById("ny-left");
+    if (el) el.textContent = nyLeft();
+  }, 1000);
+
+  function nyStrip() {
+    if (!nyActive()) return "";
+    const member = AP.isMember();
+    const sub = member
+      ? `С Новым годом! Подарок: <b class="ny-count">скидка 40% на игры</b> уже активна по вашему тарифу`
+      : `Новогодняя распродажа: <b class="ny-count">скидка 40% на игры</b> с VIP · осталось <b class="ny-count" id="ny-left">${nyLeft()}</b>`;
+    return `
+      <a class="promo-strip ny" href="plans.html">
+        <span class="ps-ico">🎄</span>
+        <span class="ps-txt"><b>С Новым годом, Alex Play!</b><br>
+          <span class="ps-sub">${sub}</span></span>
+        <span class="ps-go">${member ? "Тарифы →" : "Подарить подписку →"}</span>
+      </a>`;
   }
 
   /* полоса-баннер: гостям/без подписки — предложение тарифов, участникам — статус */
@@ -149,6 +191,7 @@
     $("#chips").innerHTML = chipsHTML("Все");
     content.innerHTML =
       hero(featured) +
+      nyStrip() +
       promoStrip() +
       authorBand() +
       rows.map(r => section(r[0], r[1], r[2])).join("");

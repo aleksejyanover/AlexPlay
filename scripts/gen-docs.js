@@ -50,6 +50,7 @@ ${body}
     </div>
   </footer>
 
+  <script src="js/snow.js"></script>
   <script src="js/auth.js"></script>
   <script>
     document.getElementById("q").addEventListener("keydown", function (e) {
